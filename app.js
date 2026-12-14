@@ -123,7 +123,17 @@ function welcomeHTML() {
   const safe = IS_ANDROID
     ? "Every saved PDF is also copied to <b>Documents/TDY Receipts</b> on your phone. Settings, Back up everything makes one .zip of it all."
     : "Your receipts are kept inside this app on your iPhone. Now and then use <b>Settings, Back up everything</b> and save the .zip to Files or iCloud Drive.";
-  return `<h2 style="margin:2px 0 8px;font-size:18px">Welcome to TDY Receipts</h2>
+  const install = IS_ANDROID ? "" : IS_STANDALONE
+    ? `<p class="hint" style="margin:0 0 10px">You're using the Home Screen app. Always open TDY Receipts from that icon.</p>`
+    : `<div class="install-red"><b>Add this app to your Home Screen before you use it.</b>
+      <ol>
+        <li>Open this page in Safari.</li>
+        <li>Tap the Share button (the square with an arrow). On newer iPhones it's inside the ••• menu.</li>
+        <li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+        <li>Close Safari and open TDY Receipts from the new icon.</li>
+      </ol>
+      Receipts added here in Safari stay in Safari and won't show up in the Home Screen app.</div>`;
+  return `<h2 style="margin:2px 0 8px;font-size:18px">Welcome to TDY Receipts</h2>${install}
     <ol class="steps">
       <li><b>Make a TDY.</b> Tap New TDY and enter its name and dates.</li>
       <li><b>Add receipts.</b> Take a photo, or pick a screenshot or PDF. Drag the corners to the receipt's edges and tap Use. The app reads the vendor, dates and total. Check them, then Save. Each file gets a standard name ending in the amount.</li>
@@ -139,7 +149,7 @@ function homeNotes() {
   let h = "";
   if (IS_ANDROID) return h;
   if (Store.kind === "memory") h += `<div class="note bad">This browser isn't letting the app save anything. Turn off Private Browsing, or add the app to your Home Screen.</div>`;
-  else if (IS_IOS && !IS_STANDALONE) h += `<div class="note"><b>Install it first.</b> Tap the Share button, then <b>Add to Home Screen</b>, and open it from there. It then works with no signal, and iPhone keeps your receipts safer.</div>`;
+  else if (IS_IOS && !IS_STANDALONE && (DB.data.settings.welcomeHidden || welcomeClosed)) h += `<div class="note bad"><b>Add this app to your Home Screen first.</b> In Safari, tap Share (on newer iPhones it's inside the ••• menu), then <b>Add to Home Screen</b>, then <b>Add</b>, and open it from the new icon. Receipts added in Safari stay in Safari.</div>`;
   const rs = DB.data.receipts;
   if (rs.length) {
     const last = DB.data.settings.lastBackup;
