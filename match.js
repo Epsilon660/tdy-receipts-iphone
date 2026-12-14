@@ -2,6 +2,15 @@
 "use strict";
 
 function merchantKey(d) { return String(d || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 10); }
+
+/* Does the name on the receipt match the merchant on the statement? ("Hotel Bitburg" and
+   "HOTEL BITBURG BITBURG", "The Westin" and "WESTIN HOTEL KN. AQABA") */
+const NAME_FILLER = new Set(["HOTEL", "HOTELS", "INNS", "THE", "AND", "LODGING", "LODGE", "RESORT", "SUITES", "SUITE", "GMBH", "RENTAL", "RENT", "CARS", "FRONT", "DESK"]);
+const nameWords = s => String(s || "").toUpperCase().replace(/[^A-Z ]/g, " ").split(/\s+/).filter(w => w.length >= 4 && !NAME_FILLER.has(w));
+function sameName(vendor, desc) {
+  const d = nameWords(desc), d5 = new Set(d.map(w => w.slice(0, 5)));
+  return nameWords(vendor).some(w => d.includes(w) || d5.has(w.slice(0, 5)));
+}
 const sumAmt = a => a.reduce((s, t) => s + t.amount, 0);
 
 function buildGroups() {
@@ -170,6 +179,27 @@ function cardCheck(trip) {
     return false;
   }));
 
+  // 3b. A folio whose charges aren't all on imported statements yet: the hotel's own charges
+  // inside the stay still belong to it, as long as they don't add up to more than the folio.
+  cardReceipts.filter(r => !used.has(r.id) && (r.category === "lodging" || r.category === "rental") && r.vendor).forEach(r0 => amountVariants(r0).some(r => {
+    if (used.has(r0.id)) return true;
+    const from = validISO(r.date) ? addDays(r.date, -3) : addDays(s, -3);
+    const to = addDays(validISO(r.endDate) ? r.endDate : e, 7);
+    const foreign = r.currency && r.currency !== "USD";
+    const pool = groups.filter(g => g.included && !g.receipts.length && !g.standalone && (g.category === "lodging" || g.category === r.category) &&
+      g.date >= from && g.date <= to && sameName(r0.vendor, g.charge.desc) && (!foreign || g.charge.foreignCurrency === r.currency));
+    if (!pool.length) return false;
+    const found = foreign
+      ? pool.reduce((a, g) => a + (g.charge.foreignAmount || 0) - g.credits.reduce((x, c) => x + (c.foreignCurrency === r.currency ? c.foreignAmount || 0 : 0), 0), 0)
+      : pool.reduce((a, g) => a + g.net, 0) / 100;
+    const tol = foreign ? 0.011 * pool.length + 0.0005 : 0.01 * pool.length;
+    if (found > r.amount + tol) return false;
+    pool.forEach(g => { g.receipts.push(r0); g.how = "split"; });
+    used.add(r0.id);
+    folios.push({ r: r0, k: merchantKey(pool[0].charge.desc), from, to, groups: pool, missing: Math.round((r.amount - found) * 1000) / 1000, missingCur: foreign ? r.currency : "USD" });
+    return true;
+  }));
+
   // 4. Close but not exact: suggest, you confirm.
   groups.forEach(g => {
     if (!g.included || g.receipts.length || g.standalone) return;
@@ -213,6 +243,10 @@ function cardCheck(trip) {
     };
   });
 
+  const folioInfo = {};
+  folios.forEach(f => {
+    folioInfo[f.r.id] = { count: f.groups.length, missing: f.missing > 0.01 ? f.missing : 0, missingCur: f.missingCur };
+  });
   folios.forEach(f => {
     const r = f.r;
     if (!r.currency || r.currency === "USD") return;
@@ -225,7 +259,7 @@ function cardCheck(trip) {
       rate: foreign ? (f.groups.reduce((a, g) => a + g.charge.amount, 0) / 100) / foreign : null,
       date: f.groups[0].charge.conversionDate || f.groups[0].date,
       charges: f.groups.map(g => ({ date: g.date, foreign: g.charge.foreignAmount, cur: g.charge.foreignCurrency, usd: g.charge.amount, fee: g.feeTotal })),
-      multi: true
+      multi: true, missing: f.missing > 0.01 && f.missingCur === r.currency ? f.missing : 0
     };
   });
 
@@ -238,7 +272,7 @@ function cardCheck(trip) {
   const req = included.filter(g => g.required || g.status === "ok" && !g.standalone && g.net > 0 && receiptRequired(g.category, g.net / 100).req);
   const newest = DB.data.statements.reduce((m, st) => (st.closingDate > m ? st.closingDate : m), "");
   return {
-    groups: included, nearby, notOnCard, paidOther, official,
+    groups: included, nearby, notOnCard, paidOther, official, folioInfo,
     counts: {
       bad: included.filter(g => g.status === "bad").length,
       warn: included.filter(g => g.status === "warn").length,

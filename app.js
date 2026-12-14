@@ -525,14 +525,20 @@ async function pdfOcrCanvas(pdf, n) {
   const w = page.getViewport({ scale: 1 }).width;
   return pdfPageCanvas(pdf, n, Math.max(1.5, Math.min(4, 2400 / w)));
 }
-async function pdfText(pdf, maxPages) {
+/* Text of each page of a PDF that has real text (not a scan). */
+async function pdfTexts(pdf, maxPages) {
   const out = [];
   for (let p = 1; p <= Math.min(pdf.numPages, maxPages || 3); p++) {
     const tc = await (await pdf.getPage(p)).getTextContent();
-    const rows = Statement.clusterRows(tc.items.map(i => ({ str: i.str, x: i.transform[4], y: i.transform[5] })));
-    rows.forEach(r => out.push(r.text));
+    out.push(Statement.clusterRows(tc.items.map(i => ({ str: i.str, x: i.transform[4], y: i.transform[5] }))).map(r => r.text).join("\n"));
   }
-  return out.join("\n");
+  return out;
+}
+/* Every page of a PDF as text: its own text when it has some, otherwise read like a picture. */
+async function readPdfPages(pdf, onPage) {
+  const t = await pdfTexts(pdf, 25);
+  if (t.join("").replace(/\s/g, "").length > 30 * Math.min(pdf.numPages, 25)) return t;
+  return OCR.readPagesList(pdf.numPages, p => pdfOcrCanvas(pdf, p), onPage);
 }
 
 /* ---------- Crop and straighten ---------- */
@@ -705,7 +711,7 @@ const Form = {
   start(trip, charge) {
     const id = uid();
     this.r = { id, tripId: trip.id, category: null, vendor: "", date: "", endDate: "", route: "", amount: null, currency: trip.currency || "USD", rate: null, rateSource: null, payment: "gtcc", notes: "", pages: [], srcPdf: null, srcPdfPages: 0, thumb: null };
-    this.isNew = true; this.dirty = false; this.newFiles = []; this.removed = []; this.touched = {}; this.ocr = {}; this.ocrState = ""; this.ocrText = ""; this.ocrMsg = ""; this.ocrChain = null; this.linkTo = null;
+    this.isNew = true; this.dirty = false; this.newFiles = []; this.removed = []; this.touched = {}; this.ocr = {}; this.ocrState = ""; this.ocrText = ""; this.pageTexts = []; this.ocrInvoices = 0; this.suggest = null; this.ocrMsg = ""; this.ocrChain = null; this.linkTo = null;
     if (charge) {
       const c = charge.charge;
       Object.assign(this.r, { category: charge.category === "other" && /LODG|INN|HOTEL/i.test(c.desc) ? "lodging" : charge.category, vendor: vendorFromDesc(c.desc) });
@@ -721,7 +727,7 @@ const Form = {
   },
   edit(r) {
     this.r = JSON.parse(JSON.stringify(r));
-    this.isNew = false; this.dirty = false; this.newFiles = []; this.removed = []; this.touched = { category: true, vendor: true, amount: true, currency: true, date: true, endDate: true, route: true }; this.ocr = {}; this.ocrState = ""; this.ocrText = ""; this.ocrMsg = ""; this.ocrChain = null; this.linkTo = null;
+    this.isNew = false; this.dirty = false; this.newFiles = []; this.removed = []; this.touched = { category: true, vendor: true, amount: true, currency: true, date: true, endDate: true, route: true }; this.ocr = {}; this.ocrState = ""; this.ocrText = ""; this.pageTexts = []; this.ocrInvoices = 0; this.suggest = null; this.ocrMsg = ""; this.ocrChain = null; this.linkTo = null;
   },
   discardFiles() {
     if (!this.r) return;
@@ -750,6 +756,7 @@ const Form = {
     this.dirty = true;
     render();
     if (this.isNew) this.runOcr(() => OCR.readReceipt(canvas));
+    else this.readAgain();
   },
   async setThumb(canvas) {
     const tf = `t-${uid()}.jpg`;
@@ -790,15 +797,54 @@ const Form = {
     busy(false);
     render();
     if (this.isNew) {
-      this.runOcr(async () => {
-        const t = await pdfText(pdf, 25);
-        if (t.replace(/\s/g, "").length > 30) return t;
-        // A scanned PDF: read the pages as pictures.
-        return OCR.readPages(pdf.numPages, p => pdfOcrCanvas(pdf, p), (i, p, n) => this.ocrProgress(n > 1 ? `Reading page ${p} of ${n}…` : ""));
-      });
-    }
+      this.runOcr(() => readPdfPages(pdf, (i, p, n) => this.ocrProgress(n > 1 ? `Reading page ${p} of ${n}…` : "")));
+    } else this.readAgain();
   },
   ocrProgress(msg) { this.ocrMsg = msg; this.paintOcr(); },
+  /* A saved receipt: read every page again and offer the result instead of overwriting what you typed. */
+  readAgain() {
+    const r = this.r;
+    this.ocrState = "reading"; this.ocrMsg = "Reading every page…"; this.suggest = null; this.paintOcr();
+    this.ocrChain = (this.ocrChain || Promise.resolve()).then(async () => {
+      try {
+        const texts = [];
+        if (r.srcPdf) {
+          const pdf = await pdfjsLib.getDocument({ data: b64ToBytes(await Store.readB64(rpath(r, r.srcPdf))), isEvalSupported: false }).promise;
+          (await readPdfPages(pdf, (i, p, n) => this.ocrProgress(`Reading page ${p} of ${n}…`))).forEach(t => texts.push(t));
+        }
+        for (let i = 0; i < r.pages.length; i++) {
+          if (this.r !== r) return;
+          this.ocrProgress(`Reading picture ${i + 1} of ${r.pages.length}…`);
+          const b = await Store.readB64(rpath(r, r.pages[i].file));
+          if (!b) continue;
+          const img = new Image(); img.src = "data:image/jpeg;base64," + b; await img.decode();
+          const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; c.getContext("2d").drawImage(img, 0, 0);
+          texts.push(await OCR.readReceipt(c));
+        }
+        if (this.r !== r) return;
+        const t = this.trip();
+        const g = aggregateGuess(texts, { start: t.start, end: t.end, currency: r.currency });
+        this.pageTexts = texts;
+        const sug = catOf(r.category).doc ? { vendor: g.title, date: g.docDate || g.date } : { amount: g.amount, currency: g.currency, date: g.date, endDate: catOf(r.category).two ? g.endDate : null };
+        Object.keys(sug).forEach(k => { if (sug[k] == null || sug[k] === "" || sug[k] === r[k]) delete sug[k]; });
+        this.suggest = Object.keys(sug).length ? Object.assign(sug, { invoices: g.invoices || 0, pages: texts.length }) : null;
+        this.ocrState = this.suggest ? "" : "same"; this.ocrMsg = "";
+        if (cur().v === "receipt" && Form.r === r) render();
+      } catch (e) {
+        console.warn("read again", e);
+        if (this.r !== r) return;
+        this.ocrState = "failed"; this.ocrErr = String((e && e.message) || e).slice(0, 90); this.paintOcr();
+      }
+    });
+  },
+  useSuggestion() {
+    const r = this.r, sg = this.suggest;
+    if (!sg) return;
+    ["amount", "currency", "date", "endDate", "vendor"].forEach(k => { if (sg[k] != null) { r[k] = sg[k]; this.touched[k] = true; } });
+    if (sg.currency && sg.currency !== "USD") { r.usd = null; if (!r.rate) this.defaultRate(); }
+    this.suggest = null; this.dirty = true;
+    render();
+  },
   /* Reading runs one page at a time; text from every page added so far is used together. */
   runOcr(getText) {
     const r = this.r;
@@ -808,11 +854,13 @@ const Form = {
   },
   async ocrStep(r, getText) {
     try {
-      const text = await getText();
+      const got = await getText();
       if (this.r !== r) return;
-      this.ocrText = (this.ocrText ? this.ocrText + "\n" : "") + text;
+      this.pageTexts = (this.pageTexts || []).concat((Array.isArray(got) ? got : [got]).filter(x => x && x.trim()));
+      this.ocrText = this.pageTexts.join("\n");
       const t = this.trip();
-      const g = guessFields(this.ocrText, { start: t.start, end: t.end, currency: r.currency });
+      const g = aggregateGuess(this.pageTexts, { start: t.start, end: t.end, currency: r.currency });
+      this.ocrInvoices = g.invoices || 0;
       const applied = [];
       const set = (k, v) => { if (v != null && v !== "" && !this.touched[k] && r[k] !== v) { r[k] = v; this.ocr[k] = true; applied.push(k); } };
       if (!this.touched.category && g.category && r.category !== g.category && (!r.category || this.ocr.category)) { r.category = g.category; this.ocr.category = true; applied.push("category"); }
@@ -850,7 +898,7 @@ const Form = {
     const el = $("#ocrLine");
     if (!el) return;
     const s = this.ocrState;
-    el.innerHTML = s === "reading" ? `<span class="spin"></span> ${esc(this.ocrMsg || "Reading the receipt…")}` : s === "done" ? `Filled in from the ${catOf(this.r && this.r.category).doc ? "document" : "receipt"}. Check each field.` : s === "kept" ? "Finished reading. Your own entries were kept." : s === "none" ? "Couldn't read much from this one. Fill in the fields." : s === "failed" ? `Couldn't read the text. Fill in the fields.${this.ocrErr ? ` <span class="muted">(${esc(this.ocrErr)})</span>` : ""}` : "";
+    el.innerHTML = s === "reading" ? `<span class="spin"></span> ${esc(this.ocrMsg || "Reading the receipt…")}` : s === "done" ? `Filled in from the ${catOf(this.r && this.r.category).doc ? "document" : "receipt"}.${this.ocrInvoices > 1 ? ` The total adds up its ${this.ocrInvoices} invoices.` : ""} Check each field.` : s === "kept" ? "Finished reading. Your own entries were kept." : s === "same" ? "Read every page again. It matches what's filled in." : s === "none" ? "Couldn't read much from this one. Fill in the fields." : s === "failed" ? `Couldn't read the text. Fill in the fields.${this.ocrErr ? ` <span class="muted">(${esc(this.ocrErr)})</span>` : ""}` : "";
     el.classList.toggle("hidden", !s);
   },
   defaultRate() {
@@ -875,6 +923,17 @@ const Form = {
     r.pages.forEach((p, i) => { const pt = pageThumb(r, p); h += `<div class="page" data-act="viewPages" data-f="${esc(p.file)}" style="${pt ? `background-image:url('data:image/jpeg;base64,${pt}')` : ""}"><button class="x" data-act="rmPage" data-i="${i}" aria-label="Remove page">×</button></div>`; });
     h += `<button class="page add" data-act="addPage">${IC.plus}<span>${r.pages.length || r.srcPdf ? "Add page" : "Add picture"}</span></button></div>`;
     h += `<div id="ocrLine" class="hint ocr ${this.ocrState ? "" : "hidden"}"></div>`;
+    if (this.suggest) {
+      const sg = this.suggest, cur2 = sg.currency || r.currency, lines = [];
+      if (sg.amount != null) lines.push(`Total: <b>${esc(fmtMoney(sg.amount, cur2))}</b>${sg.invoices > 1 ? ` (adds up ${sg.invoices} invoices)` : ""}`);
+      else if (sg.currency) lines.push(`Currency: <b>${esc(sg.currency)}</b>`);
+      if (sg.date || sg.endDate) lines.push(`Dates: <b>${esc(fmtRange(sg.date || r.date, sg.endDate || (c.two ? r.endDate : "")))}</b>`);
+      if (sg.vendor) lines.push(`Title: <b>${esc(sg.vendor)}</b>`);
+      h += `<div class="note" style="margin-top:10px">Read from all ${sg.pages} page${sg.pages === 1 ? "" : "s"}:<br>${lines.join("<br>")}
+        <div class="flex" style="margin-top:10px"><button class="btn small grow" data-act="sugNo">Keep mine</button><button class="btn small primary grow" data-act="sugUse">Use these</button></div></div>`;
+    } else if (!this.isNew && (r.pages.length || r.srcPdf) && this.ocrState !== "reading") {
+      h += `<button class="btn small" style="margin-top:8px" data-act="readAgain">${IC.refresh || IC.rotate} Read all pages again</button>`;
+    }
     // type
     h += `<label class="f"><span>Type</span></label><div class="chips">${CAT_ORDER.map(k => `<button class="chip ${r.category === k ? "on" : ""}" data-act="cat" data-k="${k}">${CATS[k].label}</button>`).join("")}</div>`;
     if (this.ocr.category) h += `<div class="hint ocr">Type guessed from what was read.</div>`;
@@ -898,6 +957,7 @@ const Form = {
             h += `<div class="card" style="padding:12px 14px;margin-top:12px"><div class="flex" style="justify-content:space-between"><b>On your card${off.multi ? `: ${off.charges.length} charges` : ""}</b><span class="badge b-ok">${IC.check.replace("<svg", '<svg style="width:12px;height:12px"')} Official</span></div>
               ${off.multi ? off.charges.map(c => `<div class="kv"><span>${esc(fmtDate(c.date, true))} · ${esc(fmtMoney(c.foreign, c.cur || r.currency))}</span><span>${fmtCents(c.usd)}</span></div>`).join("") +
                 (off.refundCents ? `<div class="kv"><span>Refunded to card</span><span>-${fmtCents(off.refundCents)}</span></div>` : "") +
+              (off.missing ? `<div class="kv"><span style="color:var(--warn)">Not on an imported statement yet</span><span style="color:var(--warn)">${esc(fmtMoney(off.missing, r.currency))}</span></div>` : "") +
                 `<div class="kv"><span>Average Citi rate</span><span>1 ${esc(r.currency)} = ${off.rate ? off.rate.toFixed(4) : "?"} USD</span></div>`
               : `<div class="kv"><span>Citi rate, ${esc(fmtDate(off.date, true))}</span><span>1 ${esc(r.currency)} = ${off.rate.toFixed(4)} USD</span></div>`}
               <div class="kv"><span>Charged in USD</span><span>${fmtCents(off.usdCents)}</span></div>
@@ -911,7 +971,9 @@ const Form = {
               <div class="hint" id="rateHint">Type the USD total or the rate and the other fills in. ${r.rateSource === "trip" ? "The rate came from your earlier receipt on this TDY. " : ""}Once your Citi statement is imported, the card's own rate and USD amount take over.</div>`;
           }
         }
-        h += `<label class="f"><span>Paid with</span></label><div class="chips">${[["gtcc", "Gov card"], ["cash", "Cash"], ["personal", "Personal card"]].map(([k, l]) => `<button class="chip ${(r.payment || "gtcc") === k ? "on" : ""}" data-act="pay" data-k="${k}">${l}</button>`).join("")}</div>`;
+        const fi = !this.isNew && DB.data.statements.length ? (cardCheck(t).folioInfo || {})[r.id] : null;
+      if (fi && (!r.currency || r.currency === "USD" || !off)) h += `<div class="note" style="margin-top:12px">Covers ${fi.count} card charge${fi.count === 1 ? "" : "s"}.${fi.missing ? ` ${esc(fmtMoney(fi.missing, fi.missingCur))} isn't on an imported statement yet.` : ""}</div>`;
+      h += `<label class="f"><span>Paid with</span></label><div class="chips">${[["gtcc", "Gov card"], ["cash", "Cash"], ["personal", "Personal card"]].map(([k, l]) => `<button class="chip ${(r.payment || "gtcc") === k ? "on" : ""}" data-act="pay" data-k="${k}">${l}</button>`).join("")}</div>`;
         h += `<label class="f"><span>Notes (optional)</span><textarea class="in" data-f="notes" maxlength="300">${esc(r.notes)}</textarea></label>`;
         h += `<div id="reqLine" class="note" style="margin-top:16px">${this.reqText()}</div>`;
         h += `<label class="f"><span>File name</span></label><div class="fname" id="fname">${this.nameHTML()}</div>`;
@@ -1268,6 +1330,9 @@ document.getElementById("app").addEventListener("click", e => {
     case "rmPdf": { e.stopPropagation(); Form.removed.push(Form.r.srcPdf); Form.r.srcPdf = null; Form.r.srcPdfPages = 0; Form.dirty = true; render(); break; }
     case "viewPages": viewPages(Form.r); break;
     case "saveReceipt": Form.save(); break;
+    case "readAgain": Form.readAgain(); break;
+    case "sugUse": Form.useSuggestion(); break;
+    case "sugNo": Form.suggest = null; render(); break;
     case "shareReceipt": shareReceipt(DB.receipt(Form.r.id)); break;
     case "deleteReceipt": confirmSheet("Delete this receipt?", "The copy in Documents/TDY Receipts is removed too.", "Delete", () => {
       const r = DB.receipt(Form.r.id);

@@ -41,24 +41,27 @@ const OCR = {
   },
   /* Multi-page documents (hotel folios): the header is on page 1 and the total is near the end,
      so read page 1 and the last page, then work backwards until a total turns up. */
-  async readPages(count, getCanvas, onPage) {
-    const order = [1];
-    if (count > 1) order.push(count);
+  /* Reads a document's pages and returns each page's text. Short documents are read in full
+     (a stack of separate invoices); long folios get page 1 and the end, where the total is. */
+  async readPagesList(count, getCanvas, onPage) {
     const parts = {};
     let done = 0;
     const readOne = async p => {
       if (onPage) onPage(++done, p, count);
       parts[p] = await this.read(ocrCanvas(await getCanvas(p)), "6");
     };
-    for (const p of order) await readOne(p);
-    const joined = () => Object.keys(parts).map(Number).sort((a, b) => a - b).map(p => parts[p]).join("\n");
-    for (let p = count - 1; p > 1 && done < 8 && guessFields(joined(), {}).amountFrom !== "total"; p--) await readOne(p);
-    if (guessFields(joined(), {}).amountFrom !== "total") {
-      const last = count;
-      parts[last] = (parts[last] || "") + "\n" + await this.read(ocrCanvas(await getCanvas(last)), "11");
+    const list = () => Object.keys(parts).map(Number).sort((a, b) => a - b).map(p => parts[p]);
+    if (count <= 6) { for (let p = 1; p <= count; p++) await readOne(p); }
+    else {
+      await readOne(1); await readOne(count);
+      for (let p = count - 1; p > 1 && done < 8 && guessFields(list().join("\n"), {}).amountFrom !== "total"; p--) await readOne(p);
     }
-    return joined();
-  }
+    if (guessFields(list().join("\n"), {}).amountFrom !== "total") {
+      parts[count] = (parts[count] || "") + "\n" + await this.read(ocrCanvas(await getCanvas(count)), "11");
+    }
+    return list();
+  },
+  async readPages(count, getCanvas, onPage) { return (await this.readPagesList(count, getCanvas, onPage)).join("\n"); }
 };
 
 /* Grayscale, scale to about 300 dpi for a letter page, stretch contrast: helps thermal paper and scans. */
@@ -200,11 +203,14 @@ function guessFields(text, ctx) {
       if (refund > 0 && refund < amt) { amt = Math.round((amt - refund) * 1000) / 1000; g.amountFrom = "paid-refund"; }
     }
   }
-  if (amt == null) {
-    const all = [];
-    lines.forEach(l => { if (!NOT_TOTAL.test(l) && !/\d\d[./-]\d\d[./-]\d\d/.test(l)) amountsIn(l, dec3).forEach(v => all.push(v)); });
-    if (all.length) { amt = Math.max.apply(null, all); g.amountFrom = "any"; }
-  }
+  const all = [];
+  lines.forEach(l => { if (!NOT_TOTAL.test(l) && !/\d\d[./-]\d\d[./-]\d\d/.test(l)) amountsIn(l, dec3).forEach(v => all.push(v)); });
+  // The total usually shows up more than once (charges, payment, card slip): note the most repeated amount.
+  const freq = {};
+  all.forEach(v => { freq[v] = (freq[v] || 0) + 1; });
+  const rep = Object.keys(freq).map(Number).sort((a, b) => freq[b] - freq[a] || b - a)[0];
+  if (rep != null && freq[rep] >= 2) g.repeated = rep;
+  if (amt == null && all.length) { amt = Math.max.apply(null, all); g.amountFrom = "any"; }
   if (amt != null) g.amount = amt; else delete g.amountFrom;
 
   // Dates: prefer ones inside the trip window.
@@ -281,4 +287,33 @@ function guessFields(text, ctx) {
   return g;
 }
 
-if (typeof module !== "undefined" && module.exports) module.exports = { guessFields, amountsIn, datesIn };
+/* Several separate invoices in one receipt (a hotel that bills each week): add up each page's
+   total and span all their dates. One folio over several pages keeps its single total. */
+function invoiceId(t) {
+  const m = /(RECHNUNG\s*-?\s*NR|INVOICE\s*(?:NO|NUMBER|#)|FOLIO\s*(?:NO|NUMBER|#)|RECEIPT\s*(?:NO|#)|CONFIRMATION\s*(?:NO|#))\.?\s*[:#]?\s*([A-Z0-9-]{3,})/i.exec(t || "");
+  return m ? m[2].toUpperCase() : "";
+}
+function aggregateGuess(texts, ctx) {
+  texts = (texts || []).filter(t => t && t.trim());
+  const whole = guessFields(texts.join("\n"), ctx);
+  if (texts.length < 2) return whole;
+  const per = texts.map(t => guessFields(t, Object.assign({}, ctx, { currency: whole.currency || ctx.currency })));
+  const ids = texts.map(invoiceId);
+  const named = ids.filter(Boolean);
+  // Separate invoices: two or more different invoice numbers (the same number on every page is one long invoice).
+  const byIds = named.length >= 2 && new Set(named).size === named.length;
+  // A page with its own invoice number counts even when its total line was hard to read.
+  // ...using the amount repeated on that page rather than the biggest number on it.
+  per.forEach((g, i) => { if (byIds && ids[i] && g.amountFrom === "any") { if (g.repeated) g.amount = g.repeated; else g.amount = 0; } });
+  const inv = per.filter((g, i) => g.amount > 0 && (/^(total|paid)/.test(g.amountFrom || "") || (byIds && ids[i])));
+  if (inv.length < 2) return whole;
+  const byDates = !named.length && new Set(inv.map(g => g.firstDate || g.date).filter(Boolean)).size >= 2;
+  if (!byIds && !byDates) return whole;
+  const sum = Math.round(inv.reduce((a, g) => a + g.amount, 0) * 1000) / 1000;
+  const dates = [];
+  per.forEach(g => { if (g.date) dates.push(g.date); if (g.endDate) dates.push(g.endDate); });
+  dates.sort();
+  return Object.assign({}, whole, { amount: sum, amountFrom: "sum", invoices: inv.length, date: dates[0] || whole.date, endDate: dates.length > 1 ? dates[dates.length - 1] : whole.endDate });
+}
+
+if (typeof module !== "undefined" && module.exports) module.exports = { guessFields, amountsIn, datesIn, aggregateGuess };
