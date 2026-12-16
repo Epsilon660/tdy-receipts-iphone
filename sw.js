@@ -1,7 +1,7 @@
 /* TDY Receipts offline copy. Only this app's own caches are ever touched: other apps on the
    same github.io address keep theirs. */
 const PREFIX = "tdy-receipts-";
-const CACHE = PREFIX + "202612160546";
+const CACHE = PREFIX + "202612161952";
 const FILES = ["./", "app.js", "apple-touch-icon.png", "core.js", "icon-192.png", "icon-512.png", "index.html", "lib/eng.traineddata", "lib/jszip.min.js", "lib/pdf-lib.min.js", "lib/pdf.min.js", "lib/pdf.worker.min.js", "lib/tesseract-core-lstm.wasm.js", "lib/tesseract-core-simd-lstm.wasm.js", "lib/tesseract.min.js", "lib/worker.min.js", "manifest.webmanifest", "match.js", "ocr.js", "pdfgen.js", "statement.js"];
 const FRESH = /\/(|index\.html|[a-z]+\.js|manifest\.webmanifest)$/;   // app files: newest when online
 
