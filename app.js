@@ -1298,6 +1298,7 @@ function viewSettings() {
     <button class="btn block mt" data-act="restore">${IC.upload} Restore from a backup</button>
     <p class="hint">Replaces what's in the app with the backup.</p>`;
   h += `<div class="section">Help</div><button class="btn block" data-act="howto">How to use the app</button>
+    <button class="btn block mt" data-act="whatsNew">What's new</button>
     <button class="btn block mt" data-act="tipsReset">Show tips again</button>
     <p class="hint">Brings back the welcome box and the "what you can do here" tips on each screen.</p>`;
 
@@ -1356,6 +1357,7 @@ document.getElementById("app").addEventListener("click", e => {
     case "welcomeClose": welcomeClosed = true; render(); break;
     case "tipSeen": DB.data.settings.tipsSeen = Object.assign({}, DB.data.settings.tipsSeen, { [el.dataset.tip]: true }); DB.save(); el.closest(".tip").remove(); break;
     case "tipsNever": DB.data.settings.tipsOff = true; DB.save(); document.querySelectorAll(".tip").forEach(x => x.remove()); toast("Bring them back in Settings, Show tips again"); break;
+    case "whatsNew": showChanges(changesFor(null), "What's new"); break;
     case "tipsReset": DB.data.settings.tipsOff = false; DB.data.settings.tipsSeen = {}; DB.data.settings.welcomeHidden = false; welcomeClosed = false; DB.save(); render(true); toast("Tips will show again on each screen"); break;
     case "welcomeNever": DB.data.settings.welcomeHidden = true; DB.save(); render(); toast("You can find it in Settings, How to use the app"); break;
     case "howto": openSheet(welcomeHTML() + `<button class="btn primary block mt" data-s="ok">Got it</button>`, () => closeSheet()); break;
@@ -1406,6 +1408,42 @@ window.__recoverCapture = function (name) {
   });
 };
 
+/* ---------- What's new: shown once after an update, listing every version since the last one opened ---------- */
+// Newest first. "only" limits an entry to one platform. Add an entry for every release.
+const CHANGES = [
+  { v: "1.7", items: ["This What's new box. After an update it lists every change since you last opened the app. Settings, What's new shows the full list any time."] },
+  { v: "1.6.1", items: ["The app is always in dark mode, even when your phone is set to light."] },
+  { v: "1.6", items: ["Each screen shows a short tip the first time you open it: what you can do there.", "Settings, Show tips again brings back the tips and the welcome guide."] },
+  { v: "1.5.1", only: "android", items: ["The app icon fills its shape on every launcher, with no white edges."] }
+];
+function cmpVer(a, b) {
+  const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0 ? -1 : 1; }
+  return 0;
+}
+function changesFor(since) {
+  const plat = IS_ANDROID ? "android" : "iphone", now = Plat.version();
+  return CHANGES.filter(c => (!c.only || c.only === plat) && cmpVer(c.v, now) <= 0 && (!since || cmpVer(c.v, since) > 0));
+}
+function changesHTML(list) {
+  return list.map(c => `<div class="section" style="margin-top:14px">Version ${esc(c.v)}</div><ul class="steps">${c.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`).join("");
+}
+function showChanges(list, title) {
+  openSheet(`<h2>${esc(title)}</h2>${changesHTML(list)}<button class="btn primary block mt" data-s="ok">Got it</button>`, () => closeSheet());
+}
+// Fresh install: remember the version and show nothing. Installed before 1.7 (data but no version saved): show changes since 1.5.
+function whatsNewCheck() {
+  const st = DB.data.settings, now = Plat.version();
+  const had = DB.data.trips.length || DB.data.receipts.length || DB.data.statements.length || st.welcomeHidden;
+  let since = st.lastSeenVersion;
+  if (!since && !had) { st.lastSeenVersion = now; DB.save(); return; }
+  if (!since) since = "1.5";
+  if (cmpVer(since, now) >= 0) return;
+  const list = changesFor(since);
+  st.lastSeenVersion = now; DB.save();
+  if (list.length) showChanges(list, list.length > 1 ? `What's new since version ${since}` : "What's new");
+}
+
 /* ---------- Start ---------- */
 (async function init() {
   document.documentElement.dataset.theme = "dark"; // the app is always dark
@@ -1414,6 +1452,7 @@ window.__recoverCapture = function (name) {
     try { DB.persisted = (await navigator.storage.persisted()) || (await navigator.storage.persist()); } catch (e) { DB.persisted = false; }
   }
   render(true);
+  try { whatsNewCheck(); } catch (e) { /* never block the app over this */ }
   if (!IS_ANDROID && "serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) registerSW();
 })();
 
