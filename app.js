@@ -1408,9 +1408,7 @@ window.__recoverCapture = function (name) {
 
 /* ---------- Start ---------- */
 (async function init() {
-  const setTheme = () => { document.documentElement.dataset.theme = Plat.isDark() ? "dark" : "light"; };
-  setTheme();
-  if (!IS_ANDROID && window.matchMedia) { const mq = matchMedia("(prefers-color-scheme: dark)"); if (mq.addEventListener) mq.addEventListener("change", setTheme); }
+  document.documentElement.dataset.theme = "dark"; // the app is always dark
   await DB.load();
   if (!IS_ANDROID && navigator.storage && navigator.storage.persist) {
     try { DB.persisted = (await navigator.storage.persisted()) || (await navigator.storage.persist()); } catch (e) { DB.persisted = false; }

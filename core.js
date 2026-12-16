@@ -1,7 +1,7 @@
 /* Core: storage bridge, data store, dates, money, categories and file naming. */
 "use strict";
 
-const APP_VERSION = "1.6";
+const APP_VERSION = "1.6.1";
 const IS_ANDROID = !!window.AndroidBridge;
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const IS_STANDALONE = window.navigator.standalone === true || !!(window.matchMedia && matchMedia("(display-mode: standalone)").matches);
@@ -126,7 +126,7 @@ const Plat = IS_ANDROID ? {
   shareBackup: res => window.AndroidBridge.shareShared(res.name, "application/zip"),
   restore: () => window.AndroidBridge.restoreBackup(),
   readCapture: n => window.AndroidBridge.readCaptureBase64(n),
-  isDark: () => window.AndroidBridge.isDark(),
+  isDark: () => true, // always dark (user rule 16 Dec 26)
   version: () => window.AndroidBridge.version()
 } : {
   docsCopies: false,
@@ -153,7 +153,7 @@ const Plat = IS_ANDROID ? {
   shareBackup() { if (this._backup) shareNow([this._backup]); },
   restore: () => $("#restoreIn").click(),
   readCapture: () => null,
-  isDark: () => !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches),
+  isDark: () => true, // always dark, even when the phone is in light mode
   version: () => APP_VERSION
 };
 
