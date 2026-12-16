@@ -182,17 +182,25 @@ function tipHTML(key) {
 }
 
 function homeNotes() {
-  let h = "";
+  let h = backupNote();
   if (IS_ANDROID) return h;
   if (Store.kind === "memory") h += `<div class="note bad">This browser isn't letting the app save anything. Turn off Private Browsing, or add the app to your Home Screen.</div>`;
   else if (IS_IOS && !IS_STANDALONE && (DB.data.settings.welcomeHidden || welcomeClosed)) h += `<div class="note bad"><b>Add this app to your Home Screen first.</b> In Safari, tap Share (on newer iPhones it's inside the ••• menu), then <b>Add to Home Screen</b>, then <b>Add</b>, and open it from the new icon. Receipts added in Safari stay in Safari.</div>`;
-  const rs = DB.data.receipts;
-  if (rs.length) {
-    const last = DB.data.settings.lastBackup;
-    const newest = rs.reduce((m, r) => ((r.updated || r.created || "") > m ? (r.updated || r.created) : m), "");
-    if (!last || (newest > last && dayDiff(last, todayISO()) >= 7)) h += `<div class="note warn flex" style="justify-content:space-between"><span>${last ? `Last backup ${esc(fmtDate(last, true))}.` : "No backup yet."} Your receipts live only on this phone.</span><button class="btn small" data-act="backup">Back up</button></div>`;
-  }
   return h;
+}
+
+// Gentle backup reminder: no backup yet, or changes since a backup at least 2 weeks old. "Later" hides it for a week.
+function backupNote() {
+  const st = DB.data.settings, rs = DB.data.receipts, today = todayISO();
+  if (!rs.length || (st.backupSnooze && st.backupSnooze > today)) return "";
+  const last = st.lastBackup;
+  const newest = rs.reduce((m, r) => ((r.updated || r.created || "") > m ? (r.updated || r.created) : m), "");
+  if (last && !(newest > last && dayDiff(last, today) >= 14)) return "";
+  const why = IS_ANDROID
+    ? "A backup keeps your TDYs, card checks and statements too, and restores on a new phone."
+    : "Your receipts live only in this app. Deleting its Home Screen icon erases them, and a new phone starts empty.";
+  return `<div class="note warn backup-nudge"><b>${last ? `Last backup ${esc(fmtDate(last, true))}.` : "No backup yet."}</b> ${why}
+    <div class="flex" style="margin-top:10px"><button class="btn small grow" data-act="backupLater">Later</button><button class="btn small primary grow" data-act="backup">Back up now</button></div></div>`;
 }
 
 function tripSheet(trip) {
@@ -1354,6 +1362,7 @@ document.getElementById("app").addEventListener("click", e => {
     case "importStmt": $("#stmtIn").click(); break;
     case "delStmt": confirmSheet("Remove this statement?", "Its charges leave the card check. Receipts aren't touched.", "Remove", () => { DB.data.statements = DB.data.statements.filter(s => s.id !== el.dataset.id); DB.save(); render(); }, true); break;
     case "backup": doBackup(); break;
+    case "backupLater": { const d = new Date(); d.setDate(d.getDate() + 7); DB.data.settings.backupSnooze = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; DB.save(); render(); toast("Backup reminder hidden for a week"); break; }
     case "welcomeClose": welcomeClosed = true; render(); break;
     case "tipSeen": DB.data.settings.tipsSeen = Object.assign({}, DB.data.settings.tipsSeen, { [el.dataset.tip]: true }); DB.save(); el.closest(".tip").remove(); break;
     case "tipsNever": DB.data.settings.tipsOff = true; DB.save(); document.querySelectorAll(".tip").forEach(x => x.remove()); toast("Bring them back in Settings, Show tips again"); break;
@@ -1411,6 +1420,7 @@ window.__recoverCapture = function (name) {
 /* ---------- What's new: shown once after an update, listing every version since the last one opened ---------- */
 // Newest first. "only" limits an entry to one platform. Add an entry for every release.
 const CHANGES = [
+  { v: "1.8", items: ["A gentle backup reminder on the home screen when you have no backup, or nothing backed up in 2 weeks. Tap Back up now, or Later to hide it for a week."] },
   { v: "1.7", items: ["This What's new box. After an update it lists every change since you last opened the app. Settings, What's new shows the full list any time."] },
   { v: "1.6.1", items: ["The app is always in dark mode, even when your phone is set to light."] },
   { v: "1.6", items: ["Each screen shows a short tip the first time you open it: what you can do there.", "Settings, Show tips again brings back the tips and the welcome guide."] },
