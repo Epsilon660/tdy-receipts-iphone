@@ -1,7 +1,7 @@
 /* Core: storage bridge, data store, dates, money, categories and file naming. */
 "use strict";
 
-const APP_VERSION = "1.5";
+const APP_VERSION = "1.6";
 const IS_ANDROID = !!window.AndroidBridge;
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const IS_STANDALONE = window.navigator.standalone === true || !!(window.matchMedia && matchMedia("(display-mode: standalone)").matches);

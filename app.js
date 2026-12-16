@@ -142,7 +142,43 @@ function welcomeHTML() {
       <li><b>DTS packet.</b> The menu at the top right of a TDY makes one PDF with a summary and every receipt.</li>
       <li><b>Keep them safe.</b> ${safe}</li>
     </ol>
+    <p class="hint" style="margin:6px 0 0">Each screen shows a short tip the first time you open it. Settings, Show tips again brings them back.</p>
     <p class="hint" style="margin:6px 0 0">Everything stays on this phone. Nothing is sent anywhere unless you share it.</p>`;
+}
+
+/* ---------- First-visit tips: one per screen, shown until dismissed ---------- */
+const TIPS = {
+  receipts: ["This TDY's receipts", [
+    "Tap <b>Add receipt</b> to take a photo, or pick a screenshot or PDF. Drag the corners to the receipt's edges, then tap Use.",
+    "The app reads the vendor, dates, total and currency. Check each field, fix anything wrong, then Save.",
+    "Pick <b>Memo / document</b> as the type for memos and forms like hazard pay paperwork. They're listed below the receipts.",
+    "Tap any receipt to view, edit, add pages or share it.",
+    "The <b>•••</b> menu at the top right makes the DTS packet, saves all PDFs, imports a Citi statement or edits the TDY's name and dates."]],
+  card: ["Card check", [
+    "Import your Citi GTCC statement PDF from CitiManager (Statements, pick the month, Download as PDF).",
+    "Each charge in this TDY's dates gets a color: <b>green</b> a receipt covers it, <b>red</b> DTS needs a receipt you don't have, <b>yellow</b> a close match to confirm, <b>gray</b> no receipt needed.",
+    "One hotel folio covers all of that hotel's charges.",
+    "Tap any charge to add or link its receipt, confirm a close match, mark it covered (like a statement in lieu of receipt), or leave it out of this TDY.",
+    "Foreign charges use Citi's official USD from the statement."]],
+  receipt: ["Adding a receipt", [
+    "Use <b>Add page</b> for receipts with more than one page. Tap a page to see it full size.",
+    "The type sets the file name. Lodging asks for check-in and check-out dates.",
+    "After reading, the app fills in what it found. Check each field; anything it couldn't read shows as a placeholder in the file name.",
+    "The file name updates as you type and always ends with the total.",
+    "Foreign currency: the app shows the rate and an editable USD total, then switches to Citi's official USD once a statement is imported."]],
+  settings: ["Settings", [
+    "<b>Import statement</b> adds a Citi statement for card check. Only the charges are kept.",
+    "<b>Receipt rules</b> sets which receipts under $75 the app treats as required.",
+    "<b>Back up everything</b> makes one .zip you can restore on iPhone or Android. Do it now and then.",
+    "<b>How to use the app</b> shows the full guide. <b>Show tips again</b> brings back these tips on every screen."]]
+};
+function tipHTML(key) {
+  const st = DB.data.settings;
+  if (st.tipsOff || (st.tipsSeen && st.tipsSeen[key]) || !TIPS[key]) return "";
+  const [title, items] = TIPS[key];
+  return `<div class="card tip" data-tip="${key}"><h2 style="margin:2px 0 8px;font-size:17px">${esc(title)}: what you can do here</h2>
+    <ul class="steps">${items.map(i => `<li>${i}</li>`).join("")}</ul>
+    <div class="flex mt"><button class="btn small grow" data-act="tipsNever">Don't show tips</button><button class="btn small primary grow" data-act="tipSeen" data-tip="${key}">Got it</button></div></div>`;
 }
 
 function homeNotes() {
@@ -224,6 +260,7 @@ function viewTrip(v) {
   const rs = DB.tripReceipts(t.id).slice().sort((a, b) => ((a.date || "9") < (b.date || "9") ? -1 : 1));
   let h = topBar(t.name, fmtRange(t.start, t.end), backBtn, `<button class="ib" data-act="tripMenu" aria-label="More">${IC.more}</button>`);
   h += `<div class="wrap"><div class="tabs"><button class="${v.tab !== "card" ? "on" : ""}" data-act="tab" data-tab="receipts">Receipts (${rs.filter(r => !catOf(r.category).doc).length})</button><button class="${v.tab === "card" ? "on" : ""}" data-act="tab" data-tab="card">Card check</button></div>`;
+  h += tipHTML(v.tab === "card" ? "card" : "receipts");
   h += v.tab === "card" ? viewCardCheck(t) : viewReceiptList(t, rs);
   h += `</div><button class="btn primary fab" data-act="addReceipt">${IC.camera} Add receipt</button>`;
   return h;
@@ -917,6 +954,7 @@ const Form = {
     let h = topBar(this.isNew ? (c.doc ? "New memo" : "New receipt") : (r.vendor || c.label), this.isNew ? t.name : "", backBtn,
       this.isNew ? "" : `<button class="ib" data-act="shareReceipt" aria-label="Share">${IC.share}</button><button class="ib" data-act="deleteReceipt" aria-label="Delete">${IC.trash}</button>`);
     h += `<div class="wrap">`;
+    if (!c.doc) h += tipHTML("receipt");
     // pages
     h += `<div class="pages">`;
     if (r.srcPdf) h += `<div class="page" data-act="viewPages" data-thumb="${r.id}" style="background-image:url('${thumbFor(r)}')"><span class="pdfl">PDF ${r.srcPdfPages > 1 ? "· " + r.srcPdfPages + " pages" : ""}</span>${this.isNew ? `<button class="x" data-act="rmPdf" aria-label="Remove">×</button>` : ""}</div>`;
@@ -1234,6 +1272,7 @@ function viewSettings() {
   const s = DB.data.settings;
   let h = topBar("Settings", "", backBtn);
   h += `<div class="wrap">`;
+  h += tipHTML("settings");
   h += `<div class="section">Citi statements</div>`;
   if (!DB.data.statements.length) h += `<p class="muted" style="margin-top:0">None imported yet.</p>`;
   else {
@@ -1258,7 +1297,9 @@ function viewSettings() {
     <p class="hint">${DB.data.settings.lastBackup ? `Last backup ${esc(fmtDate(DB.data.settings.lastBackup, true))}. ` : ""}${IS_ANDROID ? "Makes one .zip with all receipts, TDYs and statements in Documents/TDY Receipts/Backups. Share it to Google Drive or email for an off-phone copy." : "Makes one .zip with all receipts, TDYs and statements. Save it to Files or send it to yourself."} A backup from Android restores on iPhone and the other way around.</p>
     <button class="btn block mt" data-act="restore">${IC.upload} Restore from a backup</button>
     <p class="hint">Replaces what's in the app with the backup.</p>`;
-  h += `<div class="section">Help</div><button class="btn block" data-act="howto">How to use the app</button>`;
+  h += `<div class="section">Help</div><button class="btn block" data-act="howto">How to use the app</button>
+    <button class="btn block mt" data-act="tipsReset">Show tips again</button>
+    <p class="hint">Brings back the welcome box and the "what you can do here" tips on each screen.</p>`;
 
   h += `<div class="section">About</div><div class="card" style="padding:4px 14px">
     <div class="kv"><span>Version</span><span>${esc(Plat.version())}</span></div>
@@ -1313,6 +1354,9 @@ document.getElementById("app").addEventListener("click", e => {
     case "delStmt": confirmSheet("Remove this statement?", "Its charges leave the card check. Receipts aren't touched.", "Remove", () => { DB.data.statements = DB.data.statements.filter(s => s.id !== el.dataset.id); DB.save(); render(); }, true); break;
     case "backup": doBackup(); break;
     case "welcomeClose": welcomeClosed = true; render(); break;
+    case "tipSeen": DB.data.settings.tipsSeen = Object.assign({}, DB.data.settings.tipsSeen, { [el.dataset.tip]: true }); DB.save(); el.closest(".tip").remove(); break;
+    case "tipsNever": DB.data.settings.tipsOff = true; DB.save(); document.querySelectorAll(".tip").forEach(x => x.remove()); toast("Bring them back in Settings, Show tips again"); break;
+    case "tipsReset": DB.data.settings.tipsOff = false; DB.data.settings.tipsSeen = {}; DB.data.settings.welcomeHidden = false; welcomeClosed = false; DB.save(); render(true); toast("Tips will show again on each screen"); break;
     case "welcomeNever": DB.data.settings.welcomeHidden = true; DB.save(); render(); toast("You can find it in Settings, How to use the app"); break;
     case "howto": openSheet(welcomeHTML() + `<button class="btn primary block mt" data-s="ok">Got it</button>`, () => closeSheet()); break;
     case "restore": confirmSheet("Restore from a backup?", "Pick the backup .zip. Everything in the app now is replaced by what's in the backup.", "Choose backup", () => Plat.restore()); break;
