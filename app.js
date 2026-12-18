@@ -139,7 +139,7 @@ function welcomeHTML() {
       <li><b>Add receipts.</b> Take a photo, or pick a screenshot or PDF. Drag the corners to the receipt's edges and tap Use. The app reads the vendor, dates and total. Check them, then Save. Each file gets a standard name ending in the amount.</li>
       <li><b>Memos and forms.</b> Pick Memo / document. Its title becomes the file name, and you can note what it's for.</li>
       <li><b>Card check.</b> In CitiManager, download your statement as a PDF and import it on the Card check tab. Green is covered, red is a receipt DTS needs, yellow needs you to confirm, gray isn't needed. Tap any charge for options.</li>
-      <li><b>DTS packet.</b> The menu at the top right of a TDY makes one PDF with a summary and every receipt.</li>
+      <li><b>DTS packet.</b> The menu at the top right of a TDY makes one PDF with a summary and every receipt. <b>Send every receipt</b> in the same menu sends each receipt as its own PDF, date first and in date order, so you can email them to yourself and upload them one by one in DTS.</li>
       <li><b>Keep them safe.</b> ${safe}</li>
     </ol>
     <p class="hint" style="margin:6px 0 0">Each screen shows a short tip the first time you open it. Settings, Show tips again brings them back.</p>
@@ -153,7 +153,7 @@ const TIPS = {
     "The app reads the vendor, dates, total and currency. Check each field, fix anything wrong, then Save.",
     "Pick <b>Memo / document</b> as the type for memos and forms like hazard pay paperwork. They're listed below the receipts.",
     "Tap any receipt to view, edit, add pages or share it.",
-    "The <b>•••</b> menu at the top right makes the DTS packet, saves all PDFs, imports a Citi statement or edits the TDY's name and dates."]],
+    "The <b>•••</b> menu at the top right makes the DTS packet, sends every receipt as its own PDF for DTS, saves all PDFs, imports a Citi statement or edits the TDY's name and dates."]],
   card: ["Card check", [
     "Import your Citi GTCC statement PDF from CitiManager (Statements, pick the month, Download as PDF).",
     "Each charge in this TDY's dates gets a color: <b>green</b> a receipt covers it, <b>red</b> DTS needs a receipt you don't have, <b>yellow</b> a close match to confirm, <b>gray</b> no receipt needed.",
@@ -454,12 +454,14 @@ function coverSheet(t, g) {
 function tripMenu(t) {
   openSheet(`<h2>${esc(t.name)}</h2>
     <button class="opt" data-s="packet">${IC.doc}<span>Make DTS packet<small>One PDF: summary, card check and every receipt</small></span></button>
+    <button class="opt" data-s="send">${IC.share}<span>Send every receipt<small>Each PDF as its own file, date first, in date order. Pick your email app to get them all in one email for DTS.</small></span></button>
     ${IS_ANDROID ? "" : `<button class="opt" data-s="pdfs">${IC.save}<span>Save this TDY's PDFs<small>One .zip of every receipt and memo, ready for Files</small></span></button>`}
     <button class="opt" data-s="stmt">${IC.upload}<span>Import Citi statement</span></button>
     <button class="opt" data-s="edit">${IC.edit}<span>Edit TDY name and dates</span></button>`,
   a => {
     if (a === "packet") { closeSheet(); makePacket(t); }
     else if (a === "pdfs") { closeSheet(); saveTripPdfs(t); }
+    else if (a === "send") { closeSheet(); sendTripReceipts(t); }
     else if (a === "stmt") { closeSheet(); $("#stmtIn").click(); }
     else if (a === "edit") tripSheet(t);
   });
@@ -1184,6 +1186,48 @@ async function saveTripPdfs(t) {
   } catch (e) { busy(false); toast("Couldn't make the zip: " + e.message, 4000); }
 }
 
+/* Every receipt and memo as separate PDFs, each name starting with its date, sorted by date: ready to attach one by one in DTS. */
+function sendList(t) {
+  const all = DB.tripReceipts(t.id).filter(r => r.pdfFile && r.fileName);
+  const items = all.map(r => {
+    let name = r.fileName;
+    if (!/^\d{4}-\d{2}-\d{2}/.test(name) && r.date) name = `${r.date}_${name}`;
+    return { r, name, key: (/^(\d{4}-\d{2}-\d{2})/.exec(name) || [, "9999-99-99"])[1] };
+  });
+  items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return items;
+}
+async function sendTripReceipts(t) {
+  const items = sendList(t);
+  if (!items.length) return toast("Nothing saved on this TDY yet.");
+  const subject = `${t.name} receipts (${items.length})`;
+  const list = `<ol class="steps" style="font-size:13px;font-family:var(--mono);word-break:break-all">${items.map(i => `<li>${esc(i.name)}</li>`).join("")}</ol>`;
+  const intro = `<h2>Send every receipt</h2><p class="muted" style="margin-top:0">${items.length} PDF${items.length === 1 ? "" : "s"}, each its own file, in date order. Tap Send, pick your email app and send it to yourself. Then upload each one in DTS.</p>`;
+  if (IS_ANDROID) {
+    openSheet(`${intro}${list}<button class="btn primary block mt" data-s="go">${IC.share} Send</button>`, a => {
+      if (a !== "go") return;
+      closeSheet();
+      const ok = window.AndroidBridge.shareMany(JSON.stringify(items.map((i, k) => Object.assign({ path: rpath(i.r, i.r.pdfFile), name: i.name }, k ? {} : { subject }))));
+      if (!ok) toast("Couldn't gather the PDFs.");
+    });
+    return;
+  }
+  busy(true, "Gathering the PDFs…");
+  try {
+    const files = [];
+    let size = 0;
+    for (const i of items) {
+      const b64 = await Store.readB64(rpath(i.r, i.r.pdfFile));
+      if (!b64) continue;
+      const bytes = b64ToBytes(b64); size += bytes.length;
+      files.push({ name: i.name, mime: "application/pdf", bytes });
+    }
+    busy(false);
+    const big = size > 20e6 ? `<p class="note warn">These add up to ${(size / 1e6).toFixed(0)} MB. Some email apps can't send that much at once; if yours refuses, send them in two emails or use Save this TDY's PDFs.</p>` : "";
+    openSheet(`${intro}${big}${list}<button class="btn primary block mt" data-s="go">${IC.share} Send</button>`, a => { if (a === "go") { closeSheet(); shareNow(files); } });
+  } catch (e) { busy(false); toast("Couldn't gather the PDFs: " + e.message, 4000); }
+}
+
 async function restoreWeb(file) {
   busy(true, "Restoring…");
   try {
@@ -1420,6 +1464,7 @@ window.__recoverCapture = function (name) {
 /* ---------- What's new: shown once after an update, listing every version since the last one opened ---------- */
 // Newest first. "only" limits an entry to one platform. Add an entry for every release.
 const CHANGES = [
+  { v: "1.9", items: ["Send every receipt, in a TDY's ••• menu: every receipt and memo as its own PDF, each name starting with its date, in date order. Pick your email app to get them all in one email, ready to upload to DTS one by one."] },
   { v: "1.8", items: ["A gentle backup reminder on the home screen when you have no backup, or nothing backed up in 2 weeks. Tap Back up now, or Later to hide it for a week."] },
   { v: "1.7", items: ["This What's new box. After an update it lists every change since you last opened the app. Settings, What's new shows the full list any time."] },
   { v: "1.6.1", items: ["The app is always in dark mode, even when your phone is set to light."] },
